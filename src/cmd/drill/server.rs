@@ -55,7 +55,7 @@ use crate::cmd::drill::post::post_handler;
 use crate::cmd::drill::state::MutableState;
 use crate::cmd::drill::state::ServerState;
 use crate::collection::Collection;
-use crate::db::Database;
+use crate::db::Storage;
 use crate::error::Fallible;
 use crate::error::fail;
 use crate::media::load::MediaLoader;
@@ -84,7 +84,7 @@ impl Display for AnswerControls {
     }
 }
 
-pub struct ServerConfig {
+pub struct DrillConfig {
     pub directory: Option<String>,
     pub host: String,
     pub port: u16,
@@ -95,15 +95,37 @@ pub struct ServerConfig {
     pub shuffle: bool,
     pub answer_controls: AnswerControls,
     pub bury_siblings: bool,
+    /// When `false` (the fork bin default), an empty due set short-circuits
+    /// before binding the port ("No cards due today."). When `true`, a minimal
+    /// "nothing due today" page is served through the SAME serve tail — so it
+    /// still binds `$PORT` and is still covered by `customize` (e.g. an auth
+    /// layer). Required for environments that must always listen on `$PORT`
+    /// (e.g. Cloud Run).
+    pub serve_when_empty: bool,
 }
 
-pub async fn start_server(config: ServerConfig) -> Fallible<()> {
+/// Composable drill entrypoint.
+///
+/// Builds the collection from the supplied storage, drives the same session
+/// flow as the CLI (insert new cards, find due cards, filter/limit/bury/shuffle,
+/// prime the cache, build the router), then applies `customize` and serves.
+///
+/// `customize` is applied to the OUTER router as the single seam where a
+/// downstream caller can wrap every route (e.g. with a global auth `.layer()`).
+/// There is exactly ONE place that binds the port and serves: both the
+/// cards-due path and the empty-due path converge on [`serve_tail`], so no path
+/// binds `$PORT` before `customize` runs.
+pub async fn run_drill(
+    storage: Box<dyn Storage>,
+    config: DrillConfig,
+    customize: impl FnOnce(Router) -> Router,
+) -> Fallible<()> {
     let Collection {
         directory,
         db,
         cards,
         macros,
-    } = Collection::new(config.directory)?;
+    } = Collection::with_storage(config.directory.clone(), storage)?;
 
     let today: Date = config.session_started_at.date();
 
@@ -124,7 +146,7 @@ pub async fn start_server(config: ServerConfig) -> Fallible<()> {
         .collect::<Vec<_>>();
 
     let due_today: Vec<Card> = filter_deck(
-        &db,
+        db.as_ref(),
         due_today,
         config.card_limit,
         config.new_card_limit,
@@ -137,9 +159,21 @@ pub async fn start_server(config: ServerConfig) -> Fallible<()> {
         due_today
     };
 
+    // Empty due set: either short-circuit (fork bin default) or serve a minimal
+    // page through the same guarded serve tail.
     if due_today.is_empty() {
-        println!("No cards due today.");
-        return Ok(());
+        if !config.serve_when_empty {
+            println!("No cards due today.");
+            return Ok(());
+        }
+        // Keep the sender alive for the whole serve: dropping it would make the
+        // graceful-shutdown receiver resolve immediately and tear the server
+        // down before it can listen.
+        let (_shutdown_tx, shutdown_rx) = channel();
+        let app = Router::new()
+            .route("/", get(nothing_due_handler))
+            .fallback(not_found_handler);
+        return serve_tail(&config.host, config.port, app, customize, shutdown_rx).await;
     }
 
     // Finally, shuffle the cards.
@@ -197,15 +231,10 @@ pub async fn start_server(config: ServerConfig) -> Fallible<()> {
     let app = app.route(KATEX_MHCHEM_JS_URL, get(katex_mhchem_js_handler));
 
     let app = app.fallback(not_found_handler);
-    let app = app.with_state(state.clone());
-    let bind = format!("{}:{}", config.host, config.port);
+    let app: Router = app.with_state(state.clone());
 
-    // Start the server with graceful shutdown on Ctrl+C or shutdown button.
-    log::debug!("Starting server on {bind}");
-    let listener = TcpListener::bind(bind).await?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal(shutdown_rx))
-        .await?;
+    // Single shared serve tail: applies `customize` then binds and serves.
+    serve_tail(&config.host, config.port, app, customize, shutdown_rx).await?;
 
     // Check if session was complete when server shut down
     let mutable = state.mutable.lock().unwrap();
@@ -216,6 +245,31 @@ pub async fn start_server(config: ServerConfig) -> Fallible<()> {
         // Session was not complete, exit with error code
         fail("Session interrupted before completion")
     }
+}
+
+/// The single place that applies `customize` and binds/serves the port. Both
+/// the cards-due and empty-due paths route through here, so no serving path can
+/// bind `$PORT` without `customize` applied first.
+async fn serve_tail(
+    host: &str,
+    port: u16,
+    app: Router,
+    customize: impl FnOnce(Router) -> Router,
+    shutdown_rx: Receiver<()>,
+) -> Fallible<()> {
+    let app = customize(app);
+    let bind = format!("{host}:{port}");
+    // Start the server with graceful shutdown on Ctrl+C or shutdown button.
+    log::debug!("Starting server on {bind}");
+    let listener = TcpListener::bind(bind).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal(shutdown_rx))
+        .await?;
+    Ok(())
+}
+
+async fn nothing_due_handler() -> Html<String> {
+    Html("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>hashcards</title></head><body><p>No cards due today.</p></body></html>".to_string())
 }
 
 async fn script_handler(
@@ -332,7 +386,7 @@ async fn shutdown_signal(shutdown_rx: Receiver<()>) {
 }
 
 fn filter_deck(
-    db: &Database,
+    db: &dyn Storage,
     deck: Vec<Card>,
     card_limit: Option<usize>,
     new_card_limit: Option<usize>,

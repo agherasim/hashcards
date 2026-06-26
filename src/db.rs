@@ -31,7 +31,78 @@ use crate::types::performance::Performance;
 use crate::types::performance::ReviewedPerformance;
 use crate::types::timestamp::Timestamp;
 
-pub struct Database {
+/// Storage backend for cards, performance, sessions, and reviews.
+///
+/// This is the object-safe seam that lets the drill server run against any
+/// backend (the default `SqliteStorage`, or an out-of-tree backend supplied by
+/// a downstream crate). It is intentionally **synchronous** and requires only
+/// `Send` (not `Sync`): the drill server holds the handle inside an
+/// `Arc<Mutex<MutableState>>`, so the outer mutex serializes all access.
+///
+/// `new` is deliberately NOT part of this trait: it returns `Self` and is
+/// impl-specific, so it stays an inherent constructor on each backend.
+pub trait Storage: Send {
+    /// Insert a new card in the database.
+    ///
+    /// If a card with the given hash exists, returns an error.
+    fn insert_card(&self, card_hash: CardHash, added_at: Timestamp) -> Fallible<()>;
+
+    /// Return the set of all card hashes in the database.
+    fn card_hashes(&self) -> Fallible<HashSet<CardHash>>;
+
+    /// Find the hashes of the cards due today.
+    fn due_today(&self, today: Date) -> Fallible<HashSet<CardHash>>;
+
+    /// Get a card's performance information, or `None` if the card is unknown.
+    fn get_card_performance_opt(&self, card_hash: CardHash) -> Fallible<Option<Performance>>;
+
+    /// Get a card's performance information. If the card does not exist,
+    /// returns an error.
+    fn get_card_performance(&self, card_hash: CardHash) -> Fallible<Performance> {
+        match self.get_card_performance_opt(card_hash)? {
+            Some(performance) => Ok(performance),
+            None => fail(format!(
+                "No performance data found for card with hash {card_hash}"
+            )),
+        }
+    }
+
+    /// Update a card's performance information.
+    ///
+    /// If no card with the given hash exists, returns an error.
+    fn update_card_performance(
+        &self,
+        card_hash: CardHash,
+        performance: Performance,
+    ) -> Fallible<()>;
+
+    /// Save a session.
+    fn save_session(
+        &mut self,
+        started_at: Timestamp,
+        ended_at: Timestamp,
+        reviews: Vec<ReviewRecord>,
+    ) -> Fallible<()>;
+
+    /// Delete a set of cards.
+    fn delete_cards(&mut self, cards: &[CardHash]) -> Fallible<()>;
+
+    /// Count the number of reviews performed in the given date.
+    fn count_reviews_in_date(&self, date: Date) -> Fallible<usize>;
+
+    /// Count the number of reviews performed on each date in the given closed
+    /// range, returning a map from date to count. Dates with no reviews are not
+    /// in the map.
+    fn review_counts_in_range(&self, start: Date, end: Date) -> Fallible<HashMap<Date, usize>>;
+
+    /// Get the list of all sessions in the database.
+    fn get_all_sessions(&self) -> Fallible<Vec<SessionRow>>;
+
+    /// Get the list of all reviews for a given session.
+    fn get_reviews_for_session(&self, session_id: i64) -> Fallible<Vec<ReviewRow>>;
+}
+
+pub struct SqliteStorage {
     conn: Connection,
 }
 
@@ -57,7 +128,7 @@ pub struct ReviewRow {
     pub data: ReviewRecord,
 }
 
-impl Database {
+impl SqliteStorage {
     /// Create or open a database handle at the given path. If the file does
     /// not exist, a new database is created and the tables are created.
     pub fn new(database_path: &str) -> Fallible<Self> {
@@ -73,10 +144,19 @@ impl Database {
         Ok(Self { conn })
     }
 
+    /// Does a card with the given hash exist?
+    fn card_exists(&self, card_hash: CardHash) -> Fallible<bool> {
+        let sql = "select count(*) from cards where card_hash = ?;";
+        let count: i64 = self.conn.query_row(sql, [card_hash], |row| row.get(0))?;
+        Ok(count > 0)
+    }
+}
+
+impl Storage for SqliteStorage {
     /// Insert a new card in the database.
     ///
     /// If a card with the given hash exists, returns an error.
-    pub fn insert_card(&self, card_hash: CardHash, added_at: Timestamp) -> Fallible<()> {
+    fn insert_card(&self, card_hash: CardHash, added_at: Timestamp) -> Fallible<()> {
         if self.card_exists(card_hash)? {
             return fail("Card already exists");
         }
@@ -86,7 +166,7 @@ impl Database {
     }
 
     /// Return the set of all card hashes in the database.
-    pub fn card_hashes(&self) -> Fallible<HashSet<CardHash>> {
+    fn card_hashes(&self) -> Fallible<HashSet<CardHash>> {
         let sql = "select card_hash from cards;";
         let mut stmt = self.conn.prepare(sql)?;
         let card_iter = stmt.query_map([], |row| {
@@ -101,7 +181,7 @@ impl Database {
     }
 
     /// Find the hashes of the cards due today.
-    pub fn due_today(&self, today: Date) -> Fallible<HashSet<CardHash>> {
+    fn due_today(&self, today: Date) -> Fallible<HashSet<CardHash>> {
         let mut due = HashSet::new();
         let sql = "select card_hash, due_date from cards;";
         let mut stmt = self.conn.prepare(sql)?;
@@ -125,7 +205,7 @@ impl Database {
     }
 
     /// Get a card's performance information.
-    pub fn get_card_performance_opt(&self, card_hash: CardHash) -> Fallible<Option<Performance>> {
+    fn get_card_performance_opt(&self, card_hash: CardHash) -> Fallible<Option<Performance>> {
         let sql = "select last_reviewed_at, stability, difficulty, interval_raw, interval_days, due_date, review_count from cards where card_hash = ?;";
         let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map(params![card_hash], |row| {
@@ -171,21 +251,10 @@ impl Database {
         }
     }
 
-    /// Get a card's performance information. If the card does not exist,
-    /// returns an error.
-    pub fn get_card_performance(&self, card_hash: CardHash) -> Fallible<Performance> {
-        match self.get_card_performance_opt(card_hash)? {
-            Some(performance) => Ok(performance),
-            None => fail(format!(
-                "No performance data found for card with hash {card_hash}"
-            )),
-        }
-    }
-
     /// Update a card's performance information.
     ///
     /// If no card with the given hash exists, returns an error.
-    pub fn update_card_performance(
+    fn update_card_performance(
         &self,
         card_hash: CardHash,
         performance: Performance,
@@ -229,7 +298,7 @@ impl Database {
     }
 
     /// Save a session.
-    pub fn save_session(
+    fn save_session(
         &mut self,
         started_at: Timestamp,
         ended_at: Timestamp,
@@ -260,7 +329,7 @@ impl Database {
     }
 
     /// Delete a set of cards.
-    pub fn delete_cards(&mut self, cards: &[CardHash]) -> Fallible<()> {
+    fn delete_cards(&mut self, cards: &[CardHash]) -> Fallible<()> {
         let tx = self.conn.transaction()?;
         for card_hash in cards {
             let sql = "delete from reviews where card_hash = ?;";
@@ -272,15 +341,8 @@ impl Database {
         Ok(())
     }
 
-    /// Does a card with the given hash exist?
-    fn card_exists(&self, card_hash: CardHash) -> Fallible<bool> {
-        let sql = "select count(*) from cards where card_hash = ?;";
-        let count: i64 = self.conn.query_row(sql, [card_hash], |row| row.get(0))?;
-        Ok(count > 0)
-    }
-
     /// Count the number of reviews performed in the given date.
-    pub fn count_reviews_in_date(&self, date: Date) -> Fallible<usize> {
+    fn count_reviews_in_date(&self, date: Date) -> Fallible<usize> {
         let sql = "select count(*) from reviews where substr(reviewed_at, 1, 10) = ?;";
         let count: i64 = self.conn.query_row(sql, params![date], |row| row.get(0))?;
         Ok(count as usize)
@@ -289,7 +351,7 @@ impl Database {
     /// Count the number of reviews performed on each date in the given closed
     /// range, returning a map from date to count. Dates with no reviews are not
     /// in the map.
-    pub fn review_counts_in_range(&self, start: Date, end: Date) -> Fallible<HashMap<Date, usize>> {
+    fn review_counts_in_range(&self, start: Date, end: Date) -> Fallible<HashMap<Date, usize>> {
         let sql = "
             select
                 substr(reviewed_at, 1, 10) as d,
@@ -312,7 +374,7 @@ impl Database {
     }
 
     /// Get the list of all sessions in the database.
-    pub fn get_all_sessions(&self) -> Fallible<Vec<SessionRow>> {
+    fn get_all_sessions(&self) -> Fallible<Vec<SessionRow>> {
         let sql = "select session_id, started_at, ended_at from sessions order by started_at;";
         let mut stmt = self.conn.prepare(sql)?;
         let session_iter = stmt.query_map([], |row| {
@@ -330,7 +392,7 @@ impl Database {
     }
 
     /// Get the list of all reviews for a given session.
-    pub fn get_reviews_for_session(&self, session_id: i64) -> Fallible<Vec<ReviewRow>> {
+    fn get_reviews_for_session(&self, session_id: i64) -> Fallible<Vec<ReviewRow>> {
         let sql = "select review_id, card_hash, reviewed_at, grade, stability, difficulty, interval_raw, interval_days, due_date from reviews where session_id = ? order by reviewed_at;";
         let mut stmt = self.conn.prepare(sql)?;
         let review_iter = stmt.query_map(params![session_id], |row| {
@@ -381,7 +443,7 @@ mod tests {
     /// `due_today` returns it since it's new.
     #[test]
     fn test_insert_card() -> Fallible<()> {
-        let db = Database::new(":memory:")?;
+        let db = SqliteStorage::new(":memory:")?;
         let card_hash = CardHash::hash_bytes(b"a");
         let now = Timestamp::now();
         db.insert_card(card_hash, now)?;
@@ -397,7 +459,7 @@ mod tests {
     /// Inserting a card twice returns an error.
     #[test]
     fn test_insert_twice() -> Fallible<()> {
-        let db = Database::new(":memory:")?;
+        let db = SqliteStorage::new(":memory:")?;
         let card_hash = CardHash::hash_bytes(b"a");
         let now = Timestamp::now();
         db.insert_card(card_hash, now)?;
@@ -412,7 +474,7 @@ mod tests {
     /// works and that `due_today` returns the card.
     #[test]
     fn test_update_performance() -> Fallible<()> {
-        let db = Database::new(":memory:")?;
+        let db = SqliteStorage::new(":memory:")?;
         let card_hash = CardHash::hash_bytes(b"a");
         let now = Timestamp::now();
         db.insert_card(card_hash, now)?;
@@ -436,7 +498,7 @@ mod tests {
     /// `get_card_performance` fails if the card does not exist.
     #[test]
     fn test_get_performance_nonexistent() -> Fallible<()> {
-        let db = Database::new(":memory:")?;
+        let db = SqliteStorage::new(":memory:")?;
         let card_hash = CardHash::hash_bytes(b"a");
         let result = db.get_card_performance(card_hash);
         assert!(result.is_err());
@@ -451,7 +513,7 @@ mod tests {
     /// `update_card_performance` fails if the card does not exist.
     #[test]
     fn test_update_performance_nonexistent() -> Fallible<()> {
-        let db = Database::new(":memory:")?;
+        let db = SqliteStorage::new(":memory:")?;
         let card_hash = CardHash::hash_bytes(b"a");
         let performance = Performance::New;
         let result = db.update_card_performance(card_hash, performance);
@@ -464,7 +526,7 @@ mod tests {
     /// Save a session.
     #[test]
     fn test_save_session() -> Fallible<()> {
-        let mut db = Database::new(":memory:")?;
+        let mut db = SqliteStorage::new(":memory:")?;
         let card_hash = CardHash::hash_bytes(b"a");
         let now = Timestamp::now();
         db.insert_card(card_hash, now)?;
@@ -502,7 +564,7 @@ mod tests {
     /// `review_counts_in_range` returns review counts grouped by date.
     #[test]
     fn test_review_counts_in_range() -> Fallible<()> {
-        let mut db = Database::new(":memory:")?;
+        let mut db = SqliteStorage::new(":memory:")?;
         let card_hash = CardHash::hash_bytes(b"a");
         let day1 = Timestamp::try_from("2026-05-20T09:00:00.000".to_string())?;
         let day2_a = Timestamp::try_from("2026-05-22T08:00:00.000".to_string())?;
@@ -546,7 +608,7 @@ mod tests {
     /// Delete a card and see that it is gone.
     #[test]
     fn test_delete_card() -> Fallible<()> {
-        let mut db = Database::new(":memory:")?;
+        let mut db = SqliteStorage::new(":memory:")?;
         let card_hash = CardHash::hash_bytes(b"a");
         let now = Timestamp::now();
         db.insert_card(card_hash, now)?;

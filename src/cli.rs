@@ -20,14 +20,15 @@ use tokio::spawn;
 
 use crate::cmd::check::check_collection;
 use crate::cmd::drill::server::AnswerControls;
-use crate::cmd::drill::server::ServerConfig;
-use crate::cmd::drill::server::start_server;
+use crate::cmd::drill::server::DrillConfig;
+use crate::cmd::drill::server::run_drill;
 use crate::cmd::due::print_due;
 use crate::cmd::export::export_collection;
 use crate::cmd::orphans::delete_orphans;
 use crate::cmd::orphans::list_orphans;
 use crate::cmd::stats::StatsFormat;
 use crate::cmd::stats::print_stats;
+use crate::collection::sqlite_storage_for;
 use crate::error::Fallible;
 use crate::types::timestamp::Timestamp;
 use crate::utils::wait_for_server;
@@ -140,7 +141,8 @@ pub async fn entrypoint() -> Fallible<()> {
                     }
                 });
             }
-            let config = ServerConfig {
+            let storage = sqlite_storage_for(directory.clone())?;
+            let config = DrillConfig {
                 directory,
                 host,
                 port,
@@ -151,8 +153,9 @@ pub async fn entrypoint() -> Fallible<()> {
                 shuffle: true,
                 answer_controls,
                 bury_siblings: bury_siblings.unwrap_or(true),
+                serve_when_empty: false,
             };
-            start_server(config).await
+            run_drill(storage, config, |r| r).await
         }
         Command::Due { directory } => print_due(directory),
         Command::Check { directory } => check_collection(directory),

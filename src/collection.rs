@@ -17,7 +17,8 @@ use std::fs::read_to_string;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::db::Database;
+use crate::db::SqliteStorage;
+use crate::db::Storage;
 use crate::error::ErrorReport;
 use crate::error::Fallible;
 use crate::error::fail;
@@ -27,28 +28,49 @@ use crate::types::card::Card;
 
 pub struct Collection {
     pub directory: PathBuf,
-    pub db: Database,
+    pub db: Box<dyn Storage>,
     pub cards: Vec<Card>,
     pub macros: Vec<(String, String)>,
 }
 
-impl Collection {
-    pub fn new(directory: Option<String>) -> Fallible<Self> {
-        let directory: PathBuf = match directory {
-            Some(dir) => PathBuf::from(dir),
-            None => current_dir()?,
-        };
-        let directory: PathBuf = if directory.exists() {
-            directory.canonicalize()?
-        } else {
-            return fail("directory does not exist.");
-        };
+/// Resolve a collection directory: default to the current directory, require it
+/// to exist, and canonicalize it.
+pub(crate) fn resolve_directory(directory: Option<String>) -> Fallible<PathBuf> {
+    let directory: PathBuf = match directory {
+        Some(dir) => PathBuf::from(dir),
+        None => current_dir()?,
+    };
+    if directory.exists() {
+        Ok(directory.canonicalize()?)
+    } else {
+        fail("directory does not exist.")
+    }
+}
 
-        let db_path: PathBuf = directory.join("hashcards.db");
-        let db_path: &str = db_path
-            .to_str()
-            .ok_or_else(|| ErrorReport::new("invalid path"))?;
-        let db: Database = Database::new(db_path)?;
+/// Open the default SQLite storage for a collection directory, at
+/// `<directory>/hashcards.db`. This is the fork bin's default backend.
+pub fn sqlite_storage_for(directory: Option<String>) -> Fallible<Box<dyn Storage>> {
+    let directory = resolve_directory(directory)?;
+    let db_path: PathBuf = directory.join("hashcards.db");
+    let db_path: &str = db_path
+        .to_str()
+        .ok_or_else(|| ErrorReport::new("invalid path"))?;
+    Ok(Box::new(SqliteStorage::new(db_path)?))
+}
+
+impl Collection {
+    /// Build a collection using the default SQLite storage at
+    /// `<directory>/hashcards.db`.
+    pub fn new(directory: Option<String>) -> Fallible<Self> {
+        let storage = sqlite_storage_for(directory.clone())?;
+        Self::with_storage(directory, storage)
+    }
+
+    /// Build a collection using a caller-supplied storage backend. Performs the
+    /// same directory resolution, macro loading, deck parsing, and media
+    /// validation as [`Collection::new`], but does not construct any storage.
+    pub fn with_storage(directory: Option<String>, db: Box<dyn Storage>) -> Fallible<Self> {
+        let directory: PathBuf = resolve_directory(directory)?;
 
         let macros: Vec<(String, String)> = {
             let mut macros = Vec::new();

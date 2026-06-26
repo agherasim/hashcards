@@ -33,8 +33,9 @@ mod tests {
     use tokio::spawn;
 
     use crate::cmd::drill::server::AnswerControls;
-    use crate::cmd::drill::server::ServerConfig;
-    use crate::cmd::drill::server::start_server;
+    use crate::cmd::drill::server::DrillConfig;
+    use crate::cmd::drill::server::run_drill;
+    use crate::collection::sqlite_storage_for;
     use crate::error::Fallible;
     use crate::helper::create_tmp_copy_of_test_directory;
     use crate::types::timestamp::Timestamp;
@@ -42,11 +43,18 @@ mod tests {
 
     const TEST_HOST: &str = "127.0.0.1";
 
+    /// Run the drill against the default SQLite storage with an identity router
+    /// customizer, mirroring the fork binary.
+    async fn drill(config: DrillConfig) -> Fallible<()> {
+        let storage = sqlite_storage_for(config.directory.clone())?;
+        run_drill(storage, config, |r| r).await
+    }
+
     #[tokio::test]
     async fn test_start_server_on_non_existent_directory() -> Fallible<()> {
         let port = pick_unused_port().unwrap();
         let session_started_at = Timestamp::now();
-        let config = ServerConfig {
+        let config = DrillConfig {
             directory: Some("./derpherp".to_string()),
             host: TEST_HOST.to_string(),
             port,
@@ -57,8 +65,9 @@ mod tests {
             shuffle: false,
             answer_controls: AnswerControls::Full,
             bury_siblings: false,
+            serve_when_empty: false,
         };
-        let result = start_server(config).await;
+        let result = drill(config).await;
         assert!(result.is_err());
         let err = result.err().unwrap();
         assert_eq!(err.to_string(), "error: directory does not exist.");
@@ -72,7 +81,7 @@ mod tests {
         create_dir_all(&dir)?;
         let session_started_at = Timestamp::now();
         let dir = dir.canonicalize().unwrap().display().to_string();
-        let config = ServerConfig {
+        let config = DrillConfig {
             directory: Some(dir),
             host: TEST_HOST.to_string(),
             port,
@@ -83,8 +92,9 @@ mod tests {
             shuffle: false,
             answer_controls: AnswerControls::Full,
             bury_siblings: false,
+            serve_when_empty: false,
         };
-        start_server(config).await?;
+        drill(config).await?;
         Ok(())
     }
 
@@ -93,7 +103,7 @@ mod tests {
         let port = pick_unused_port().unwrap();
         let directory = create_tmp_copy_of_test_directory()?;
         let session_started_at = Timestamp::now();
-        let config = ServerConfig {
+        let config = DrillConfig {
             directory: Some(directory),
             host: TEST_HOST.to_string(),
             port,
@@ -104,8 +114,9 @@ mod tests {
             shuffle: false,
             answer_controls: AnswerControls::Full,
             bury_siblings: false,
+            serve_when_empty: false,
         };
-        spawn(async move { start_server(config).await });
+        spawn(async move { drill(config).await });
         wait_for_server(TEST_HOST, port).await?;
 
         // Hit the `style.css` endpoint.
@@ -195,7 +206,7 @@ mod tests {
         let port = pick_unused_port().unwrap();
         let directory = create_tmp_copy_of_test_directory()?;
         let session_started_at = Timestamp::now();
-        let config = ServerConfig {
+        let config = DrillConfig {
             directory: Some(directory),
             host: TEST_HOST.to_string(),
             port,
@@ -206,8 +217,9 @@ mod tests {
             shuffle: false,
             answer_controls: AnswerControls::Full,
             bury_siblings: false,
+            serve_when_empty: false,
         };
-        spawn(async move { start_server(config).await });
+        spawn(async move { drill(config).await });
         wait_for_server(TEST_HOST, port).await?;
 
         // Hit reveal.
@@ -244,7 +256,7 @@ mod tests {
         let port = pick_unused_port().unwrap();
         let directory = create_tmp_copy_of_test_directory()?;
         let session_started_at = Timestamp::now();
-        let config = ServerConfig {
+        let config = DrillConfig {
             directory: Some(directory),
             host: TEST_HOST.to_string(),
             port,
@@ -255,8 +267,9 @@ mod tests {
             shuffle: false,
             answer_controls: AnswerControls::Full,
             bury_siblings: false,
+            serve_when_empty: false,
         };
-        spawn(async move { start_server(config).await });
+        spawn(async move { drill(config).await });
         wait_for_server(TEST_HOST, port).await?;
 
         // Hit undo.
@@ -275,7 +288,7 @@ mod tests {
         let port = pick_unused_port().unwrap();
         let directory = create_tmp_copy_of_test_directory()?;
         let session_started_at = Timestamp::now();
-        let config = ServerConfig {
+        let config = DrillConfig {
             directory: Some(directory),
             host: TEST_HOST.to_string(),
             port,
@@ -286,8 +299,9 @@ mod tests {
             shuffle: false,
             answer_controls: AnswerControls::Full,
             bury_siblings: false,
+            serve_when_empty: false,
         };
-        spawn(async move { start_server(config).await });
+        spawn(async move { drill(config).await });
         wait_for_server(TEST_HOST, port).await?;
 
         // Hit 'Hard'.
@@ -306,7 +320,7 @@ mod tests {
         let port = pick_unused_port().unwrap();
         let directory = create_tmp_copy_of_test_directory()?;
         let session_started_at = Timestamp::now();
-        let config = ServerConfig {
+        let config = DrillConfig {
             directory: Some(directory),
             host: TEST_HOST.to_string(),
             port,
@@ -317,8 +331,9 @@ mod tests {
             shuffle: false,
             answer_controls: AnswerControls::Full,
             bury_siblings: false,
+            serve_when_empty: false,
         };
-        spawn(async move { start_server(config).await });
+        spawn(async move { drill(config).await });
         wait_for_server(TEST_HOST, port).await?;
 
         // Hit reveal.
@@ -355,7 +370,7 @@ mod tests {
         let port = pick_unused_port().unwrap();
         let directory = create_tmp_copy_of_test_directory()?;
         let session_started_at = Timestamp::now();
-        let config = ServerConfig {
+        let config = DrillConfig {
             directory: Some(directory),
             host: TEST_HOST.to_string(),
             port,
@@ -366,8 +381,9 @@ mod tests {
             shuffle: false,
             answer_controls: AnswerControls::Full,
             bury_siblings: false,
+            serve_when_empty: false,
         };
-        spawn(async move { start_server(config).await });
+        spawn(async move { drill(config).await });
         wait_for_server(TEST_HOST, port).await?;
 
         // Hit end.

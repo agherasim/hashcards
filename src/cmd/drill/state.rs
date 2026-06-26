@@ -20,8 +20,8 @@ use tokio::sync::oneshot::Sender;
 
 use crate::cmd::drill::cache::Cache;
 use crate::cmd::drill::server::AnswerControls;
-use crate::db::Database;
 use crate::db::ReviewRecord;
+use crate::db::Storage;
 use crate::fsrs::Difficulty;
 use crate::fsrs::Grade;
 use crate::fsrs::Stability;
@@ -43,7 +43,7 @@ pub struct ServerState {
 
 pub struct MutableState {
     pub reveal: bool,
-    pub db: Database,
+    pub db: Box<dyn Storage>,
     pub cache: Cache,
     pub cards: Vec<Card>,
     pub reviews: Vec<Review>,

@@ -8,6 +8,14 @@ repository = "https://github.com/eudoxia0/hashcards"
 license = "Apache-2.0"
 categories = ["command-line-utilities"]
 
+[lib]
+name = "hashcards"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hashcards"
+path = "src/main.rs"
+
 [dependencies]
 axum = "0.8.8"
 blake3 = "1.8.3"

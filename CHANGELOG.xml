@@ -1,6 +1,17 @@
 <changelog>
     <unreleased>
         <added>
+            <change author="agherasim">
+                Introduce `pub trait Storage` as the public extensibility seam, enabling
+                downstream crates to supply custom storage backends (e.g. Firestore) without
+                touching the core. The previous concrete SQLite implementation is renamed to
+                `SqliteStorage` and continues to implement the trait. `Collection::with_storage`
+                accepts a `Box&lt;dyn Storage&gt;` so callers compose storage with the drill server.
+                `run_drill` is now composable: it accepts a `Box&lt;dyn Storage&gt;` and a
+                router-customizer closure, replacing the previous monolithic entry. `src/lib.rs`
+                re-exports the full public surface (`Storage`, `SqliteStorage`, `Collection`,
+                `run_drill`, domain types, and the binary `entrypoint`).
+            </change>
             <change author="eudoxia0">
                 Add `due` command, which prints which decks have cards due today and how many.
             </change>

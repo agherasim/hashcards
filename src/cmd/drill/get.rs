@@ -193,7 +193,7 @@ fn render_completion_page(state: &ServerState, mutable: &MutableState) -> Fallib
     let retention_rate = format!("{:.2}%", retention_rate(&mutable.reviews));
     let start_ts = start.format(TS_FORMAT).to_string();
     let end_ts = end.format(TS_FORMAT).to_string();
-    let heatmap = render_heatmap(&mutable.db, state.session_started_at.date())?;
+    let heatmap = render_heatmap(&*mutable.db, state.session_started_at.date())?;
     let html = html! {
         div.finished {
             h1 {

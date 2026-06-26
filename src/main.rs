@@ -12,24 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-mod cli;
-mod cmd;
-mod collection;
-mod db;
-mod error;
-mod fsrs;
-#[cfg(test)]
-mod helper;
-mod markdown;
-mod media;
-mod parser;
-mod rng;
-mod types;
-mod utils;
-
 use std::process::ExitCode;
 
-use crate::cli::entrypoint;
+use hashcards::entrypoint;
 
 #[tokio::main]
 async fn main() -> ExitCode {

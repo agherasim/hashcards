@@ -19,7 +19,7 @@ use chrono::Duration;
 use maud::Markup;
 use maud::html;
 
-use crate::db::Database;
+use crate::db::Storage;
 use crate::error::Fallible;
 use crate::types::date::Date;
 
@@ -106,7 +106,7 @@ fn render_cell(cell: &Cell, min: usize, max: usize) -> RenderedCell {
 }
 
 /// Render a 12-week × 7-day calendar heatmap of cards reviewed per day.
-pub fn render_heatmap(db: &Database, today: Date) -> Fallible<Markup> {
+pub fn render_heatmap(db: &dyn Storage, today: Date) -> Fallible<Markup> {
     let today_naive = today.into_inner();
     let sun_offset = today_naive.weekday().num_days_from_sunday() as i64;
     let start_sunday = today_naive - Duration::days(sun_offset + 7 * (WEEKS - 1));
@@ -167,6 +167,7 @@ mod tests {
     use chrono::NaiveDate;
 
     use super::*;
+    use crate::db::SqliteStorage;
 
     fn date(s: &str) -> Date {
         Date::try_from(s.to_string()).unwrap()
@@ -231,7 +232,7 @@ mod tests {
 
     #[test]
     fn test_render_heatmap_empty_state() -> Fallible<()> {
-        let db = Database::new(":memory:")?;
+        let db = SqliteStorage::new(":memory:")?;
         let today = Date::new(NaiveDate::from_ymd_opt(2026, 5, 24).unwrap());
         let markup = render_heatmap(&db, today)?;
         let html = markup.into_string();
